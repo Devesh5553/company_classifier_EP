@@ -1,0 +1,9 @@
+pandas
+openpyxl
+tqdm
+tavily-python
+google-genai
+python-dotenv
+fastapi
+uvicorn[standard]
+python-multipart

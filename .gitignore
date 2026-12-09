@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+venv/
+__pycache__/
+*.pyc
+*.pyo
+data/
+*.xlsx
+*.tmp
+service_account.json
+.DS_Store
+Thumbs.db

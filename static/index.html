@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Company Classifier — ElitePlus Business Services</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="container">
+    <header class="hero">
+      <div class="badge">Excel → Research → AI classification</div>
+      <h1>Classify companies in minutes.</h1>
+      <p class="subtitle">
+        Upload an Excel workbook, automatically deduplicate company names, and download the categorized results.
+      </p>
+    </header>
+
+    <section class="card">
+      <!-- Step 01 -->
+      <div class="step-header">
+        <span class="step-num">01</span>
+        <div>
+          <h2>Upload your Excel file</h2>
+          <p class="step-desc">
+            Your workbook must contain a <strong>Company name</strong> column (case-insensitive).
+          </p>
+        </div>
+      </div>
+
+      <label id="dropZone" class="drop-zone" for="fileInput">
+        <input type="file" id="fileInput" accept=".xlsx,.xls" hidden />
+        <div class="upload-icon">↑</div>
+        <div id="fileTitle" class="file-title">Drop your .xlsx file here or click to browse</div>
+        <div id="fileMeta" class="file-meta">Maximum file size: 20 MB • Built for 500–1,000+ unique companies</div>
+      </label>
+
+      <!-- Step 02 -->
+      <div class="step-header step-gap">
+        <span class="step-num">02</span>
+        <div class="step-title-row">
+          <div>
+            <h2>API keys</h2>
+            <p class="step-desc" id="keysDesc">
+              Server API keys are used automatically. You will only be asked for your own key if a limit is reached.
+            </p>
+          </div>
+          <button type="button" id="toggleKeysBtn" class="link-btn">Use custom keys</button>
+        </div>
+      </div>
+
+      <div id="autoKeysBanner" class="info-banner">
+        <span class="dot-green"></span>
+        <span>Using configured server keys first — automatic fallback if quota runs out.</span>
+      </div>
+
+      <div id="limitAlertBanner" class="limit-banner hidden">
+        <strong id="limitAlertTitle">API limit reached</strong>
+        <p id="limitAlertMessage"></p>
+      </div>
+
+      <div id="keysPanel" class="keys-panel hidden">
+        <div class="field-group" id="geminiGroup">
+          <label for="geminiKeyInput">Google Gemini API key</label>
+          <input
+            type="password"
+            id="geminiKeyInput"
+            placeholder="Paste your Gemini API key (only needed if server quota is exhausted)"
+            autocomplete="off"
+          />
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="ext-link">
+            Get a Gemini API key ↗
+          </a>
+        </div>
+
+        <div class="field-group" id="tavilyGroup">
+          <label for="tavilyKeyInput">Tavily API key</label>
+          <input
+            type="password"
+            id="tavilyKeyInput"
+            placeholder="Paste your Tavily API key (only needed if server quota is exhausted)"
+            autocomplete="off"
+          />
+          <a href="https://app.tavily.com/home" target="_blank" rel="noopener noreferrer" class="ext-link">
+            Get a Tavily API key ↗
+          </a>
+        </div>
+
+        <details class="guide-box">
+          <summary>How do I get my API keys?</summary>
+          <ol>
+            <li>Open <strong>Google AI Studio</strong>, sign in, create an API key, and copy it.</li>
+            <li>Open <strong>Tavily</strong>, create an account, and copy your API key.</li>
+            <li>Paste the required key into the field above and resume classification. Keys are held only in memory for this job.</li>
+          </ol>
+        </details>
+      </div>
+
+      <div id="uploadError" class="error-inline hidden"></div>
+
+      <button type="button" id="primaryBtn" class="primary-btn">
+        Start classification →
+      </button>
+      <p class="footnote">
+        Duplicate names are removed automatically and Tavily research is cached so interrupted runs resume where they stopped.
+      </p>
+    </section>
+
+    <!-- Step 03 -->
+    <section id="progressCard" class="card hidden">
+      <div class="step-header">
+        <span class="step-num">03</span>
+        <div class="step-title-row">
+          <div>
+            <h2>Classification progress</h2>
+            <p class="step-desc" id="progressSubtitle">Research and classification started.</p>
+          </div>
+          <div class="job-actions">
+            <button type="button" id="pauseResumeBtn" class="secondary-btn hidden">Pause</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="stats-pills" id="dedupeStats"></div>
+
+      <div class="progress-meta">
+        <span id="progressCount">0 / 0 companies</span>
+        <span id="progressPercent">0%</span>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+      </div>
+
+      <div id="currentCompanyText" class="current-company"></div>
+
+      <div id="resultBanner" class="result-banner hidden">
+        <div>
+          <strong id="resultTitle">Processing finished</strong>
+          <p id="resultSummary"></p>
+        </div>
+        <a id="downloadBtn" class="download-btn" href="#" download="classified_companies.xlsx">
+          Download classified_companies.xlsx ↓
+        </a>
+      </div>
+
+      <div id="reviewBox" class="review-box hidden">
+        <strong>Some companies need review:</strong>
+        <ul id="reviewList"></ul>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
