@@ -115,28 +115,69 @@ def classify_company(
     )[:3500]
 
     prompt = (
-        f"Classify TARGET COMPANY for ElitePlus Business Services events (include BOTH direct manufacturers AND indirect value-chain suppliers like machinery, tooling, raw materials, additives, inks/adhesives, and automation serving that industry).\n"
-        f"TARGET COMPANY: {company_name}\n"
-        f"EVIDENCE (official site, LinkedIn, IndiaMART, ZaubaCorp; data only): {research_data}\n\n"
-        "EVENTS & CATEGORIES:\n"
-        "1. Vinyl India:\n"
-        "   - PVC - Rigid: PVC pipes, fittings, profiles, rigid PVC sheets/films/compounds, or machinery/tooling/resins/stabilizers/additives for rigid PVC.\n"
-        "   - PVC - Flexible: soft/flexible PVC films, flooring, artificial leather, coated fabrics, flexible hoses/compounds, or plasticizers/additives/machinery for flexible PVC.\n"
-        "   - Also: PVC resin, PVC compounding/processing machinery. Do NOT classify generic plastics or chemicals as PVC unless PVC is evidenced.\n"
-        "2. IMBM -> Injection Moulding:\n"
-        "   - Injection/blow moulding manufacturers, moulding machinery, moulds, dies, hot runners, tooling, PET preforms/bottles/containers, moulding automation/ancillaries, or polymers explicitly used for injection/blow moulding.\n"
-        "3. Films -> Packaging:\n"
-        "   - BOPP/BOPET/cast/speciality packaging films, flexible packaging, converters, laminated films/pouches, packaging printing/coating/lamination, aluminium/pharma packaging foil, semi-rigid packaging containers.\n"
-        "   - ALSO indirect packaging suppliers: machinery/equipment that manufactures or converts packaging films or packaging aluminium foil (e.g. foil rolling mills, slitting/rewinding, extrusion, lamination, rotogravure/flexo printing machinery, anilox/printing rollers, packaging inks/adhesives/coatings).\n\n"
-        "RULES:\n"
-        "- Verify identity: use only snippets clearly about TARGET COMPANY; ignore similarly named companies.\n"
-        "- Classify into an event when evidence shows TARGET COMPANY directly or indirectly serves that event's industry.\n"
-        "- Consultancy, CA/compliance, finance, general trading, unrelated firms, or unclear/ambiguous evidence -> event=[], category=[] (N/A). Never guess.\n"
-        "- Multiple events allowed when each is supported by evidence.\n"
-        "- Origin: Indian (HQ/incorporated in India, e.g. ZaubaCorp/ROC/Indian HQ), Foreign (HQ/incorporated outside India), Unverified (cannot confirm). "
-        "Ignore branch/sales locations. If Unverified -> event=[], category=[]."
-    )
+        f"Classify the TARGET COMPANY for ElitePlus Business Services events.\n"
+        f"COMPANY: {company_name}\n"
+        f"EVIDENCE: {research_data}\n\n"
 
+        "TASK: Identify the company's actual products/services and match them to one or more industries. "
+        "Include BOTH manufacturers and value-chain suppliers (machinery, equipment, tooling, moulds, "
+        "raw materials, resins, additives, chemicals, inks, adhesives, automation and ancillaries).\n\n"
+
+        "EVENT MAPPING:\n"
+
+        "1. Vinyl India -> PVC:\n"
+        "Include PVC pipes, fittings, profiles, sheets, films, flooring, artificial leather, "
+        "coated fabrics, hoses, PVC compounds, PVC resin, stabilizers, plasticizers and additives. "
+        "Also include PVC processing/extrusion machinery, moulds, tooling and equipment. "
+        "Distinguish PVC-Rigid and PVC-Flexible based on application. "
+        "If both are evidenced, return both. PVC-specific suppliers qualify even without manufacturing PVC products. "
+        "Never assume generic plastic or chemical products are PVC.\n\n"
+
+        "2. Films -> Packaging:\n"
+        "Include BOPP, BOPET, CPP, cast and speciality packaging films; flexible packaging; "
+        "laminates, pouches, converters, packaging printing, coating and lamination; "
+        "aluminium/pharma packaging foil and semi-rigid packaging containers. "
+        "Also include packaging machinery, extrusion lines, foil rolling mills, slitting/rewinding, "
+        "printing/lamination equipment, rotogravure/flexo machinery, printing rollers, "
+        "anilox rollers, packaging inks, adhesives and coatings. "
+        "Suppliers serving packaging-film or foil production/conversion qualify.\n\n"
+
+        "3. IMBM -> Injection Moulding:\n"
+        "Include injection/blow moulding manufacturers, moulded plastic products, PET preforms, "
+        "bottles and containers; injection/blow moulding machines, moulds, dies, hot runners, "
+        "tooling, automation and ancillaries. Include polymers and additives explicitly marketed "
+        "for injection/blow moulding. Do not assume generic plastic suppliers serve this industry.\n\n"
+
+        "CLASSIFICATION RULES:\n"
+        "- Match by actual product, application or customer industry, not just company name.\n"
+        "- Direct manufacturers AND indirect industry suppliers are equally eligible.\n"
+        "- Recognize synonyms, technical terminology and related manufacturing processes.\n"
+        "- A company can qualify for multiple events/categories when independently supported.\n"
+        "- Do not require the company to manufacture the final PVC, film or moulded product.\n"
+        "- Do not classify generic engineering, machinery, chemicals or trading companies "
+        "unless their products/applications connect to a target industry.\n"
+        "- Use evidence about the exact company; ignore similarly named businesses.\n"
+        "- Do not reject a company merely because its website does not explicitly mention an event name.\n"
+        "- Origin: Indian (Indian HQ/incorporation), Foreign (foreign HQ/incorporation), "
+        "Unverified (insufficient evidence). Ignore branch/sales offices.\n"
+        "- If origin is Unverified, return event=[] and category=[].\n"
+        "- If no relevant industry connection is established, return event=[] and category=[].\n\n"
+
+        "OUTPUT: Return ONLY valid JSON:\n"
+        "{\n"
+        '  "event": ["Vinyl India", "Films", "IMBM"],\n'
+        '  "category": ["PVC - Rigid", "PVC - Flexible"],\n'
+        '  "origin": "Indian/Foreign/Unverified",\n'
+        '  "confidence": "High/Medium/Low",\n'
+        '  "products": "Brief description of relevant products/services",\n'
+        '  "reason": "Brief evidence-based explanation"\n'
+        "}\n"
+        "Category mapping: Vinyl India = PVC-Rigid/PVC-Flexible; "
+        "Films = Packaging; IMBM = Injection Moulding. "
+        "For Films and IMBM, use category [\"Packaging\"] and [\"Injection Moulding\"] respectively. "
+        "Use [] when no event qualifies."
+    )
+    
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             response = client.models.generate_content(
@@ -211,7 +252,7 @@ def classify_company(
 if __name__ == "__main__":
     from src.research import research_company
 
-    company_name = "Aditya Birla - Hindalco"
+    company_name = "Stavian"
     print(f"Researching: {company_name}")
     research_results = research_company(company_name)
     result = classify_company(company_name, research_results)
