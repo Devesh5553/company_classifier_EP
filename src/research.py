@@ -1,106 +1,343 @@
+
 import os
 import re
+from urllib.parse import urlparse
+
 from dotenv import load_dotenv
 from tavily import TavilyClient
 
 load_dotenv()
 
-
 class ApiLimitError(RuntimeError):
-    """Raised when an external API (tavily or gemini) hits a quota, credit, or rate limit."""
+    """Raised when Tavily reaches its API quota or rate limit."""
 
     def __init__(self, provider: str, message: str):
         super().__init__(message)
         self.provider = provider
 
+# --------------------------------------------------
+# Configuration
+# --------------------------------------------------
+
+MAX_RESULTS = 6
+CONTENT_LIMIT = 1000
+FINAL_RESULTS = 8
+
+# Specific product and application terms are more useful
+# than generic descriptions such as "industrial solutions".
+
+PRODUCT_TERMS = [
+    "pvc", "polyvinyl chloride", "cling film", "stretch film",
+    "bopp", "bopet", "cpp", "flexible packaging",
+    "lamination", "packaging film", "packaging foil",
+    "injection moulding", "injection molding", "blow moulding",
+    "blow molding", "pet preform", "hot runner",
+    "extrusion", "extruder", "mould", "mold",
+    "plasticizer", "stabilizer", "polymer resin",
+    "printing ink", "adhesive", "anilox roller",
+    "slitting", "rewinding", "rotogravure",
+    "flexographic", "foil rolling"
+]
+
+INDUSTRIAL_TERMS = [
+    "manufacturing", "manufacturer", "machinery",
+    "equipment", "plastics", "plastic", "polymers",
+    "chemicals", "petrochemicals", "packaging",
+    "films", "converting", "industrial"
+]
+
+
+# --------------------------------------------------
+# API error handling
+# --------------------------------------------------
 
 def _is_tavily_limit_error(error: Exception) -> bool:
     msg = str(error).lower()
-    return any(
-        term in msg
-        for term in [
-            "429",
-            "rate limit",
-            "usage limit",
-            "quota",
-            "limit exceeded",
-            "insufficient",
-            "credits",
-            "exceeded your",
-            "plan limit",
-            "432",
-            "433",
-            "unauthorized",
-            "invalid api key",
-        ]
-    )
 
+    return any(term in msg for term in [
+        "429", "rate limit", "usage limit", "quota",
+        "limit exceeded", "insufficient", "credits",
+        "exceeded your", "plan limit", "432", "433",
+        "unauthorized", "invalid api key"
+    ])
 
-def _source_priority(url: str) -> int:
-    """Rank official/about pages, LinkedIn, IndiaMART, and ZaubaCorp first."""
-    u = url.lower()
-    if any(k in u for k in ("/about", "about-us", "aboutus")):
-        return 0
-    if "linkedin.com/company" in u:
-        return 1
-    if "zaubacorp.com" in u:
-        return 2
-    if "indiamart.com" in u:
-        return 3
-    return 4
+# --------------------------------------------------
+# Text utilities
+# --------------------------------------------------
 
+def _normalize(text: str) -> str:
+    text = (text or "").lower()
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
-def _compact_text(text: str, limit: int = 450) -> str:
+def _compact_text(text: str, limit: int = CONTENT_LIMIT) -> str:
     cleaned = re.sub(r"\s+", " ", text or "").strip()
     return cleaned[:limit]
 
+def _company_tokens(company_name: str) -> list[str]:
+    ignored = {
+        "private", "limited", "ltd", "pvt", "inc",
+        "llc", "llp", "company", "corporation",
+        "corporate", "group", "the"
+    }
 
-def research_company(company_name: str, api_key: str | None = None) -> list[dict]:
-    """Search Tavily for official About Us, LinkedIn, IndiaMART, and ZaubaCorp profiles."""
-    key = (api_key or os.getenv("TAVILY_API_KEY") or "").strip()
-    if not key:
-        raise ApiLimitError("tavily", "TAVILY_API_KEY is not configured.")
+    return [
+        token for token in _normalize(company_name).split()
+        if token not in ignored and len(token) > 1
+    ]
 
-    client = TavilyClient(api_key=key)
-    query = (
-        f'"{company_name}" '
-        '("about us" OR products OR services OR linkedin OR indiamart OR zaubacorp)'
+# --------------------------------------------------
+# Relevance scoring
+# --------------------------------------------------
+
+def _relevance_score(
+    item: dict,
+    company_name: str
+) -> int:
+
+    title = _normalize(item.get("title", ""))
+    url = _normalize(item.get("url", ""))
+    content = _normalize(item.get("content", ""))
+
+    combined = f"{title} {url} {content}"
+
+    score = 0
+
+    tokens = _company_tokens(company_name)
+
+    # Company identity matching
+    if tokens:
+        matched = sum(
+            1 for token in tokens
+            if token in combined
+        )
+        score += matched * 4
+
+        if all(token in combined for token in tokens):
+            score += 5
+
+    # Exact company name in title
+    normalized_name = _normalize(company_name)
+
+    if normalized_name and normalized_name in title:
+        score += 8
+
+    # Product-specific evidence
+    for term in PRODUCT_TERMS:
+        if term in combined:
+            score += 3
+
+    # Industrial relevance
+    for term in INDUSTRIAL_TERMS:
+        if term in combined:
+            score += 1
+
+    # Prefer company-owned websites over generic directories
+    domain = urlparse(item.get("url", "")).netloc.lower()
+    domain = domain.removeprefix("www.")
+
+    if domain:
+        domain_tokens = _normalize(domain)
+
+        if tokens and all(token in domain_tokens for token in tokens):
+            score += 8
+
+    if any(x in domain for x in ["zaubacorp.com", "indiamart.com"]):
+        score += 2
+
+    if "linkedin.com/company/" in domain:
+        score += 1
+
+    # Prefer product, catalogue and application pages
+    if any(word in url for word in [
+        "product", "application", "catalog",
+        "catalogue", "solution", "manufacturing"
+    ]):
+        score += 3
+
+    return score
+
+# --------------------------------------------------
+# Search query generation
+# --------------------------------------------------
+
+def _build_queries(company_name: str) -> tuple[str, str]:
+
+    primary = (
+        f'"{company_name}" official website products '
+        "manufacturing industries served company profile"
     )
+
+    targeted = (
+        f'"{company_name}" products applications '
+        "PVC resin PVC cling film PVC compounds "
+        "BOPP BOPET flexible packaging stretch films "
+        "injection moulding blow moulding PET preforms "
+        "extrusion machinery moulds dies tooling "
+        "printing lamination packaging adhesives"
+    )
+
+    return primary, targeted
+
+# --------------------------------------------------
+# Tavily search
+# --------------------------------------------------
+
+def _search(
+    client: TavilyClient,
+    query: str
+) -> list[dict]:
 
     try:
         response = client.search(
             query=query,
             search_depth="basic",
-            max_results=5,
+            max_results=MAX_RESULTS,
             include_answer=False,
         )
+
+        return response.get("results", [])
+
     except Exception as e:
         if _is_tavily_limit_error(e):
-            raise ApiLimitError("tavily", f"Tavily API limit reached: {e}") from e
+            raise ApiLimitError(
+                "tavily",
+                f"Tavily API limit reached: {e}"
+            ) from e
+
         raise
 
-    raw_items = sorted(
-        response.get("results", []),
-        key=lambda item: _source_priority(item.get("url") or ""),
+# --------------------------------------------------
+# Main research function
+# --------------------------------------------------
+
+def research_company(
+    company_name: str,
+    api_key: str | None = None
+) -> list[dict]:
+
+    """
+    Research a company using Tavily.
+
+    1. Search company identity and official website.
+    2. Search product-specific information if initial
+       results lack sufficient product evidence.
+    3. Deduplicate and rank results.
+    4. Return compact evidence for the classifier.
+    """
+
+    key = (
+        api_key or os.getenv("TAVILY_API_KEY") or ""
+    ).strip()
+
+    if not key:
+        raise ApiLimitError(
+            "tavily",
+            "TAVILY_API_KEY is not configured."
+        )
+
+    client = TavilyClient(api_key=key)
+
+    primary_query, targeted_query = _build_queries(
+        company_name
     )
 
-    results: list[dict] = []
-    for item in raw_items[:5]:
+    print(f"Researching: {company_name}")
+
+    # First search: company identity
+    raw_items = _search(client, primary_query)
+
+    # Determine whether the first search found
+    # meaningful product-specific information.
+    initial_text = " ".join(
+        item.get("content", "")
+        for item in raw_items
+    ).lower()
+
+    specific_matches = sum(
+        1 for term in PRODUCT_TERMS
+        if term in initial_text
+    )
+
+    # Second search only when initial research is generic.
+    if specific_matches < 2:
+        print("Product evidence insufficient. Running targeted search...")
+
+        extra_items = _search(
+            client,
+            targeted_query
+        )
+
+        raw_items.extend(extra_items)
+
+    # Deduplicate using URL
+    unique_items = {}
+
+    for item in raw_items:
+        url = (item.get("url") or "").strip()
+
+        if not url:
+            continue
+
+        normalized_url = url.rstrip("/").lower()
+
+        if normalized_url not in unique_items:
+            unique_items[normalized_url] = item
+
+    # Rank by company identity and product relevance
+    ranked_items = sorted(
+        unique_items.values(),
+        key=lambda item: _relevance_score(
+            item,
+            company_name
+        ),
+        reverse=True
+    )
+
+    results = []
+
+    for item in ranked_items[:FINAL_RESULTS]:
+
         entry = {
-            "title": _compact_text(item.get("title") or "", 120),
+            "title": _compact_text(
+                item.get("title", ""),
+                150
+            ),
             "url": (item.get("url") or "").strip(),
-            "content": _compact_text(item.get("content") or "", 450),
+            "content": _compact_text(
+                item.get("content", "")
+            ),
         }
-        results.append({k: v for k, v in entry.items() if v})
+
+        results.append({
+            key: value
+            for key, value in entry.items()
+            if value
+        })
+
+    print(
+        f"Research completed: {len(results)} relevant results "
+        f"from {len(unique_items)} unique URLs."
+    )
 
     return results
 
+# --------------------------------------------------
+# Testing
+# --------------------------------------------------
 
 if __name__ == "__main__":
-    company = "A A Garg & Co"
+
+    company = "Stavian"
+
     found = research_company(company)
+
     print(f"\nResults found: {len(found)}")
-    for r in found:
-        print("\nTitle:", r.get("title", ""))
-        print("URL:", r.get("url", ""))
-        print("Content:", r.get("content", ""))
+
+    for index, result in enumerate(found, 1):
+
+        print(f"\n{'=' * 60}")
+        print(f"RESULT {index}")
+        print("Title:", result.get("title", ""))
+        print("URL:", result.get("url", ""))
+        print("Content:", result.get("content", ""))
