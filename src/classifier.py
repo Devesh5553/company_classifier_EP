@@ -184,7 +184,7 @@ def classify_company(
                 model=GEMINI_MODEL,
                 contents=prompt,
                 config=types.GenerateContentConfig(
-                    temperature=0.1,
+                    temperature=0.0,
                     max_output_tokens=120,
                     response_mime_type="application/json",
                     response_schema=response_schema,
