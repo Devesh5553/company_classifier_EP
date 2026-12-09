@@ -37,6 +37,67 @@ let currentJobId = localStorage.getItem("active_job_id");
 let pollTimer = null;
 let customKeysOpen = false;
 let currentJobStatus = null;
+let needsRestore = false;
+let lastSyncedProcessed = -1;
+let lastSyncedStatus = null;
+
+function saveSnapshotToLocal(snapshot) {
+  try {
+    localStorage.setItem("job_snapshot", JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadSnapshotFromLocal() {
+  try {
+    const raw = localStorage.getItem("job_snapshot");
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function syncSnapshot(jobId) {
+  try {
+    const res = await fetch(`/api/jobs/${jobId}/snapshot`);
+    if (res.ok) {
+      const snap = await res.json();
+      saveSnapshotToLocal(snap);
+    }
+  } catch {
+    // Ignore transient errors during background sync
+  }
+}
+
+function statusFromSnapshot(snap) {
+  const results = snap.results || {};
+  const errors = snap.errors || {};
+  const successful = Object.keys(results).length;
+  const failed = Object.keys(errors).length;
+  const processed = successful + failed;
+  const total = snap.unique_count || (snap.companies ? snap.companies.length : 0);
+  const percent = total > 0 ? Math.round((processed / total) * 1000) / 10 : 100;
+  const status = snap.status === "running" || snap.status === "queued" ? "paused" : (snap.status || "paused");
+
+  return {
+    job_id: snap.job_id,
+    filename: snap.filename || "companies.xlsx",
+    original_count: snap.original_count || total,
+    unique_count: total,
+    duplicates_removed: snap.duplicates_removed || 0,
+    processed_count: processed,
+    successful_count: successful,
+    failed_count: failed,
+    percent,
+    status,
+    limit_provider: snap.limit_provider || null,
+    limit_message: snap.limit_message || null,
+    current_company: null,
+    errors: Object.values(errors).slice(0, 25),
+    has_download: successful > 0,
+  };
+}
 
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -128,8 +189,12 @@ primaryBtn.addEventListener("click", async () => {
     }
 
     currentJobId = data.job_id;
+    needsRestore = false;
+    lastSyncedProcessed = -1;
+    lastSyncedStatus = null;
     localStorage.setItem("active_job_id", currentJobId);
     renderStatus(data);
+    await syncSnapshot(currentJobId);
     startPolling();
   } catch (err) {
     showError(err.message);
@@ -157,18 +222,37 @@ async function resumeCurrentJob() {
   primaryBtn.textContent = "Resuming…";
 
   try {
-    const res = await fetch(`/api/jobs/${currentJobId}/resume`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        gemini_key: geminiKeyInput.value.trim() || null,
-        tavily_key: tavilyKeyInput.value.trim() || null,
-      }),
-    });
+    const payload = {
+      gemini_key: geminiKeyInput.value.trim() || null,
+      tavily_key: tavilyKeyInput.value.trim() || null,
+    };
+
+    let res;
+    if (!needsRestore) {
+      res = await fetch(`/api/jobs/${currentJobId}/resume`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    }
+
+    if (needsRestore || (res && res.status === 404)) {
+      const snap = loadSnapshotFromLocal();
+      if (!snap) {
+        throw new Error("Saved job snapshot not found. Please upload the Excel file again.");
+      }
+      res = await fetch("/api/jobs/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...snap, ...payload, start: true }),
+      });
+    }
+
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.detail || "Failed to resume job.");
     }
+    needsRestore = false;
     renderStatus(data);
     startPolling();
   } catch (err) {
@@ -177,6 +261,27 @@ async function resumeCurrentJob() {
     primaryBtn.textContent = "Resume classification →";
   }
 }
+
+downloadBtn.addEventListener("click", async (e) => {
+  if (!needsRestore) return;
+  e.preventDefault();
+  const snap = loadSnapshotFromLocal();
+  if (!snap) return;
+
+  try {
+    const res = await fetch("/api/jobs/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...snap, start: false }),
+    });
+    if (res.ok) {
+      needsRestore = false;
+      window.location.href = `/api/jobs/${snap.job_id}/download`;
+    }
+  } catch {
+    showError("Could not restore partial results for download.");
+  }
+});
 
 function startPolling() {
   stopPolling();
@@ -196,14 +301,33 @@ async function fetchStatusOnce() {
     const res = await fetch(`/api/jobs/${currentJobId}/status`);
     if (!res.ok) {
       if (res.status === 404) {
-        localStorage.removeItem("active_job_id");
-        currentJobId = null;
         stopPolling();
+        const snap = loadSnapshotFromLocal();
+        if (snap && snap.job_id === currentJobId) {
+          needsRestore = true;
+          renderStatus(statusFromSnapshot(snap));
+          if (currentJobStatus !== "completed") {
+            progressSubtitle.textContent =
+              "Server restarted — local progress restored. Click Resume to continue.";
+          }
+        } else {
+          localStorage.removeItem("active_job_id");
+          currentJobId = null;
+        }
       }
       return;
     }
+    needsRestore = false;
     const data = await res.json();
     renderStatus(data);
+    if (
+      data.processed_count !== lastSyncedProcessed ||
+      data.status !== lastSyncedStatus
+    ) {
+      lastSyncedProcessed = data.processed_count;
+      lastSyncedStatus = data.status;
+      syncSnapshot(currentJobId);
+    }
     if (data.status !== "running" && data.status !== "queued") {
       stopPolling();
     }

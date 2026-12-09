@@ -27,6 +27,23 @@ class ResumeRequest(BaseModel):
     tavily_key: Optional[str] = None
 
 
+class RestoreRequest(BaseModel):
+    job_id: Optional[str] = None
+    filename: str = "companies.xlsx"
+    original_count: int = 0
+    unique_count: int = 0
+    duplicates_removed: int = 0
+    companies: list[str]
+    results: dict = {}
+    errors: dict = {}
+    status: str = "paused"
+    limit_provider: Optional[str] = None
+    limit_message: Optional[str] = None
+    gemini_key: Optional[str] = None
+    tavily_key: Optional[str] = None
+    start: bool = True
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index() -> FileResponse:
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
@@ -93,6 +110,26 @@ async def get_job_status(job_id: str):
         return job_manager.get_status(job_id)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@app.get("/api/jobs/{job_id}/snapshot")
+async def get_job_snapshot(job_id: str):
+    try:
+        return job_manager.get_snapshot(job_id)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@app.post("/api/jobs/restore")
+async def restore_job(body: RestoreRequest):
+    if not body.companies:
+        raise HTTPException(status_code=400, detail="Snapshot has no companies.")
+    return job_manager.restore_job(
+        snapshot=body.model_dump(exclude={"gemini_key", "tavily_key", "start"}),
+        gemini_key=body.gemini_key,
+        tavily_key=body.tavily_key,
+        start=body.start,
+    )
 
 
 @app.post("/api/jobs/{job_id}/resume")

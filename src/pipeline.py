@@ -378,7 +378,6 @@ class JobManager:
 
     def get_status(self, job_id: str) -> dict:
         with self._lock:
-            self._current_company.pop(job_id, None)
             meta = self._read_meta(job_id)
             state = self._read_state(job_id)
 
@@ -409,9 +408,82 @@ class JobManager:
             "updated_at": meta.get("updated_at"),
         }
 
+    def get_snapshot(self, job_id: str) -> dict:
+        """Return full resumable state so the browser can back it up in localStorage."""
+        with self._lock:
+            meta = self._read_meta(job_id)
+            state = self._read_state(job_id)
+        return {
+            "job_id": job_id,
+            "filename": meta["filename"],
+            "original_count": meta["original_count"],
+            "unique_count": meta["unique_count"],
+            "duplicates_removed": meta["duplicates_removed"],
+            "companies": meta["companies"],
+            "results": state.get("results", {}),
+            "errors": state.get("errors", {}),
+            "status": meta["status"],
+            "limit_provider": meta.get("limit_provider"),
+            "limit_message": meta.get("limit_message"),
+        }
+
+    def restore_job(
+        self,
+        snapshot: dict,
+        gemini_key: str | None = None,
+        tavily_key: str | None = None,
+        start: bool = True,
+    ) -> dict:
+        """Recreate a job on disk from a browser snapshot and optionally resume remaining companies."""
+        raw_id = str(snapshot.get("job_id") or "")
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{4,32}", raw_id):
+            raw_id = uuid.uuid4().hex[:12]
+
+        job_dir = self._job_dir(raw_id)
+        os.makedirs(job_dir, exist_ok=True)
+
+        companies = [str(c) for c in snapshot.get("companies", []) if str(c).strip()]
+        results = snapshot.get("results") or {}
+        errors = snapshot.get("errors") or {}
+        unique_count = int(snapshot.get("unique_count") or len(companies))
+
+        status = snapshot.get("status") or "paused"
+        if status == "running":
+            status = "paused"
+
+        meta = {
+            "job_id": raw_id,
+            "filename": snapshot.get("filename") or "companies.xlsx",
+            "original_count": int(snapshot.get("original_count") or unique_count),
+            "unique_count": unique_count,
+            "duplicates_removed": int(snapshot.get("duplicates_removed") or 0),
+            "companies": companies,
+            "status": status,
+            "limit_provider": snapshot.get("limit_provider"),
+            "limit_message": snapshot.get("limit_message"),
+            "current_company": None,
+            "created_at": self._now(),
+            "updated_at": self._now(),
+        }
+        state = {"results": results, "errors": errors}
+
+        save_json_atomic(meta, self._meta_path(raw_id))
+        save_json_atomic(state, self._state_path(raw_id))
+
+        with self._lock:
+            keys = self._runtime_keys.setdefault(raw_id, {})
+            if gemini_key and gemini_key.strip():
+                keys["gemini"] = gemini_key.strip()
+            if tavily_key and tavily_key.strip():
+                keys["tavily"] = tavily_key.strip()
+
+        if start:
+            self.start_job(raw_id)
+
+        return self.get_status(raw_id)
+
     def build_download_file(self, job_id: str) -> str:
         with self._lock:
-            self._current_company.pop(job_id, None)
             meta = self._read_meta(job_id)
             state = self._read_state(job_id)
         ordered_results = self._ordered_results(meta["companies"], state["results"])
