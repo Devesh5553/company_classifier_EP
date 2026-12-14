@@ -4,11 +4,19 @@ import tempfile
 from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from src.pipeline import JobManager, parse_company_excel
+from src.classifier import classify_company, identify_ceo
+from src.pipeline import (
+    JobManager,
+    load_research_cache,
+    normalize_name,
+    parse_company_excel,
+    update_research_cache,
+)
+from src.research import ApiLimitError, research_ceo, research_company
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -46,7 +54,70 @@ class RestoreRequest(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 async def index() -> FileResponse:
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+    return FileResponse(
+        os.path.join(STATIC_DIR, "index.html"),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+class SingleClassifyRequest(BaseModel):
+    company_name: str
+    gemini_key: Optional[str] = None
+    tavily_key: Optional[str] = None
+
+
+@app.post("/api/classify-single")
+async def classify_single(body: SingleClassifyRequest):
+    company_name = body.company_name.strip()
+    if not company_name:
+        raise HTTPException(status_code=400, detail="Please enter a company name.")
+
+    norm = normalize_name(company_name)
+    cache = load_research_cache()
+
+    try:
+        research_results = cache.get(norm)
+        from_cache = research_results is not None
+        if research_results is None:
+            research_results = research_company(company_name, api_key=body.tavily_key)
+            update_research_cache(norm, research_results)
+
+        classification = classify_company(
+            company_name,
+            research_results,
+            api_key=body.gemini_key,
+        )
+
+        ceo_name = "N/A"
+        if classification["origin"] != "Unverified":
+            ceo_results = research_ceo(company_name, api_key=body.tavily_key)
+            ceo_name = identify_ceo(
+                company_name,
+                ceo_results + research_results[:2],
+                api_key=body.gemini_key,
+            )
+
+        return {
+            "company_name": company_name,
+            "origin": classification["origin"],
+            "event": ", ".join(classification["event"]) or "N/A",
+            "category": ", ".join(classification["category"]) or "N/A",
+            "company_type": ", ".join(classification.get("company_type", [])) or "N/A",
+            "ceo": ceo_name,
+            "from_cache": from_cache,
+            "sources": [
+                {"title": r.get("title", ""), "url": r.get("url", "")}
+                for r in research_results
+                if r.get("url")
+            ],
+        }
+    except ApiLimitError as e:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": str(e), "limit_provider": e.provider},
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Classification failed: {e}") from e
 
 
 @app.post("/api/jobs")
@@ -148,6 +219,14 @@ async def resume_job(job_id: str, body: ResumeRequest):
 async def pause_job(job_id: str):
     try:
         return job_manager.pause_job(job_id)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@app.post("/api/jobs/{job_id}/end")
+async def end_job(job_id: str):
+    try:
+        return job_manager.end_job(job_id)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
 

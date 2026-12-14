@@ -15,7 +15,7 @@ from openpyxl.utils import get_column_letter
 from src.classifier import classify_company
 from src.research import ApiLimitError, research_company
 
-OUTPUT_COLUMNS = ["Company Name", "Origin", "Event", "Category"]
+OUTPUT_COLUMNS = ["Company Name", "Origin", "Event", "Category", "Company Type"]
 CACHE_FILE = os.path.join("data", "research_cache_v3.json")
 JOBS_DIR = os.path.join("data", "jobs")
 
@@ -122,11 +122,9 @@ def export_formatted_excel(results: list[dict], output_path: str) -> None:
     thin_side = Side(style="thin", color="E2E8F0")
     cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
-    origin_fonts = {
-        "Indian": Font(name="Calibri", size=11, bold=True, color="166534"),
-        "Foreign": Font(name="Calibri", size=11, bold=True, color="1D4ED8"),
-        "Unverified": Font(name="Calibri", size=11, bold=True, color="B45309"),
-    }
+    indian_font = Font(name="Calibri", size=11, bold=True, color="166534")
+    foreign_font = Font(name="Calibri", size=11, bold=True, color="1D4ED8")
+    unverified_font = Font(name="Calibri", size=11, bold=True, color="B45309")
     default_font = Font(name="Calibri", size=11, color="0F172A")
 
     ws.append(OUTPUT_COLUMNS)
@@ -146,6 +144,7 @@ def export_formatted_excel(results: list[dict], output_path: str) -> None:
             item.get("Origin", "Unverified"),
             item.get("Event", "N/A"),
             item.get("Category", "N/A"),
+            item.get("Company Type", "N/A"),
         ]
         ws.append(row_values)
         ws.row_dimensions[row_idx].height = 22
@@ -156,8 +155,13 @@ def export_formatted_excel(results: list[dict], output_path: str) -> None:
             cell.fill = row_fill
             cell.border = cell_border
             cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-            if col_idx == 2 and val in origin_fonts:
-                cell.font = origin_fonts[val]
+            if col_idx == 2:
+                if val == "Indian":
+                    cell.font = indian_font
+                elif val == "Unverified":
+                    cell.font = unverified_font
+                else:
+                    cell.font = foreign_font
             else:
                 cell.font = default_font
 
@@ -171,7 +175,7 @@ def export_formatted_excel(results: list[dict], output_path: str) -> None:
 
     ws.freeze_panes = "A2"
     last_row = max(len(results) + 1, 1)
-    ws.auto_filter.ref = f"A1:D{last_row}"
+    ws.auto_filter.ref = f"A1:E{last_row}"
 
     # Sheet 2: Summary
     summary_ws = wb.create_sheet(title="Summary")
@@ -202,6 +206,11 @@ def export_formatted_excel(results: list[dict], output_path: str) -> None:
         summary_rows.append(("", 0))
         summary_rows.append(("Category Breakdown", -1))
         for k, v in df_res["Category"].str.split(", ").explode().value_counts().items():
+            summary_rows.append((f"  {k}", int(v)))
+
+        summary_rows.append(("", 0))
+        summary_rows.append(("Company Type Breakdown", -1))
+        for k, v in df_res["Company Type"].str.split(", ").explode().value_counts().items():
             summary_rows.append((f"  {k}", int(v)))
 
     for r_idx, (label, count) in enumerate(summary_rows, start=2):
@@ -374,6 +383,22 @@ class JobManager:
                 meta["status"] = "paused"
                 meta["updated_at"] = self._now()
                 save_json_atomic(meta, self._meta_path(job_id))
+        return self.get_status(job_id)
+
+    def end_job(self, job_id: str) -> dict:
+        """Stop an active or paused job permanently so a new task can be started."""
+        with self._lock:
+            stop_event = self._stop_events.get(job_id)
+            if stop_event:
+                stop_event.set()
+            self._current_company.pop(job_id, None)
+            meta = self._read_meta(job_id)
+            meta["status"] = "ended"
+            meta["limit_provider"] = None
+            meta["limit_message"] = None
+            meta["current_company"] = None
+            meta["updated_at"] = self._now()
+            save_json_atomic(meta, self._meta_path(job_id))
         return self.get_status(job_id)
 
     def get_status(self, job_id: str) -> dict:
@@ -552,6 +577,7 @@ class JobManager:
                     "Origin": classification["origin"],
                     "Event": ", ".join(classification["event"]) or "N/A",
                     "Category": ", ".join(classification["category"]) or "N/A",
+                    "Company Type": ", ".join(classification.get("company_type", [])) or "N/A",
                 }
 
                 with state_lock:
@@ -600,7 +626,9 @@ class JobManager:
             meta = self._read_meta(job_id)
             meta["current_company"] = None
             meta["updated_at"] = self._now()
-            if limit_hit is not None:
+            if meta.get("status") == "ended":
+                pass
+            elif limit_hit is not None:
                 meta["status"] = "paused_for_keys"
                 meta["limit_provider"] = limit_hit[0]
                 meta["limit_message"] = limit_hit[1]

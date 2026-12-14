@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Company Classifier — ElitePlus Business Services</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
 </head>
 <body>
   <main class="container">
@@ -15,6 +15,60 @@
         Upload an Excel workbook, automatically deduplicate company names, and download the categorized results.
       </p>
     </header>
+
+    <!-- Quick Single-Company Lookup -->
+    <section class="card single-card">
+      <div class="step-header single-header">
+        <span class="step-num">⚡</span>
+        <div>
+          <h2>Quick single-company lookup</h2>
+          <p class="step-desc">Search and classify one company right away by typing its name.</p>
+        </div>
+      </div>
+
+      <form id="singleForm" class="single-form">
+        <input
+          type="text"
+          id="singleCompanyInput"
+          placeholder="e.g. Adeka India, Finolex Industries Ltd, Achenbach Buschhütten..."
+          autocomplete="off"
+        />
+        <button type="submit" id="singleBtn" class="primary-btn single-btn">
+          Classify →
+        </button>
+      </form>
+
+      <div id="singleError" class="error-inline hidden"></div>
+
+      <div id="singleResult" class="single-result hidden">
+        <div class="single-result-top">
+          <strong id="singleResName"></strong>
+          <span id="singleResOrigin" class="origin-badge"></span>
+        </div>
+        <div class="single-grid">
+          <div class="single-kv">
+            <span class="kv-label">Event</span>
+            <span id="singleResEvent" class="kv-val"></span>
+          </div>
+          <div class="single-kv">
+            <span class="kv-label">Category</span>
+            <span id="singleResCategory" class="kv-val"></span>
+          </div>
+          <div class="single-kv">
+            <span class="kv-label">Company Type</span>
+            <span id="singleResType" class="kv-val"></span>
+          </div>
+          <div class="single-kv">
+            <span class="kv-label">CEO / MD</span>
+            <span id="singleResCeo" class="kv-val"></span>
+          </div>
+        </div>
+        <details id="singleSourcesBox" class="sources-box hidden">
+          <summary id="singleSourcesSummary">Sources researched</summary>
+          <ul id="singleSourcesList"></ul>
+        </details>
+      </div>
+    </section>
 
     <section class="card">
       <!-- Step 01 -->
@@ -117,6 +171,7 @@
           </div>
           <div class="job-actions">
             <button type="button" id="pauseResumeBtn" class="secondary-btn hidden">Pause</button>
+            <button type="button" id="endTaskBtn" class="danger-btn hidden">End task</button>
           </div>
         </div>
       </div>
@@ -150,6 +205,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

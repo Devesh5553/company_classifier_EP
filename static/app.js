@@ -1,3 +1,18 @@
+const singleForm = document.getElementById("singleForm");
+const singleCompanyInput = document.getElementById("singleCompanyInput");
+const singleBtn = document.getElementById("singleBtn");
+const singleError = document.getElementById("singleError");
+const singleResult = document.getElementById("singleResult");
+const singleResName = document.getElementById("singleResName");
+const singleResOrigin = document.getElementById("singleResOrigin");
+const singleResEvent = document.getElementById("singleResEvent");
+const singleResCategory = document.getElementById("singleResCategory");
+const singleResType = document.getElementById("singleResType");
+const singleResCeo = document.getElementById("singleResCeo");
+const singleSourcesBox = document.getElementById("singleSourcesBox");
+const singleSourcesSummary = document.getElementById("singleSourcesSummary");
+const singleSourcesList = document.getElementById("singleSourcesList");
+
 const fileInput = document.getElementById("fileInput");
 const dropZone = document.getElementById("dropZone");
 const fileTitle = document.getElementById("fileTitle");
@@ -20,6 +35,7 @@ const primaryBtn = document.getElementById("primaryBtn");
 const progressCard = document.getElementById("progressCard");
 const progressSubtitle = document.getElementById("progressSubtitle");
 const pauseResumeBtn = document.getElementById("pauseResumeBtn");
+const endTaskBtn = document.getElementById("endTaskBtn");
 const dedupeStats = document.getElementById("dedupeStats");
 const progressCount = document.getElementById("progressCount");
 const progressPercent = document.getElementById("progressPercent");
@@ -215,6 +231,41 @@ pauseResumeBtn.addEventListener("click", async () => {
   }
 });
 
+endTaskBtn.addEventListener("click", async () => {
+  if (!currentJobId) return;
+  if (!confirm("End the current task so you can start a new one?")) return;
+
+  endTaskBtn.disabled = true;
+  stopPolling();
+
+  try {
+    if (!needsRestore) {
+      await fetch(`/api/jobs/${currentJobId}/end`, { method: "POST" });
+    }
+  } catch {
+    // Even if server already restarted/wiped, still reset client state cleanly
+  }
+
+  localStorage.removeItem("active_job_id");
+  localStorage.removeItem("job_snapshot");
+  currentJobId = null;
+  currentJobStatus = null;
+  needsRestore = false;
+  lastSyncedProcessed = -1;
+  lastSyncedStatus = null;
+
+  pauseResumeBtn.classList.add("hidden");
+  endTaskBtn.classList.add("hidden");
+  endTaskBtn.disabled = false;
+  limitAlertBanner.classList.add("hidden");
+  geminiGroup.classList.remove("highlight");
+  tavilyGroup.classList.remove("highlight");
+  currentCompanyText.textContent = "";
+  progressSubtitle.textContent = "Task ended. Upload a file to start a new classification.";
+  primaryBtn.disabled = false;
+  primaryBtn.textContent = "Start classification →";
+});
+
 async function resumeCurrentJob() {
   if (!currentJobId) return;
   showError("");
@@ -365,11 +416,13 @@ function renderStatus(data) {
     progressSubtitle.textContent = "Research and classification in progress…";
     pauseResumeBtn.classList.remove("hidden");
     pauseResumeBtn.textContent = "Pause";
+    endTaskBtn.classList.remove("hidden");
     primaryBtn.disabled = true;
     primaryBtn.textContent = "Classification running…";
   } else if (data.status === "paused_for_keys") {
     progressSubtitle.textContent = "Paused — API limit reached. Progress saved.";
     pauseResumeBtn.classList.add("hidden");
+    endTaskBtn.classList.remove("hidden");
 
     customKeysOpen = true;
     keysPanel.classList.remove("hidden");
@@ -395,11 +448,19 @@ function renderStatus(data) {
     progressSubtitle.textContent = "Paused — ready to resume from where it stopped.";
     pauseResumeBtn.classList.remove("hidden");
     pauseResumeBtn.textContent = "Resume";
+    endTaskBtn.classList.remove("hidden");
     primaryBtn.disabled = false;
     primaryBtn.textContent = "Resume classification →";
+  } else if (data.status === "ended") {
+    progressSubtitle.textContent = "Task ended. Upload a file to start a new classification.";
+    pauseResumeBtn.classList.add("hidden");
+    endTaskBtn.classList.add("hidden");
+    primaryBtn.disabled = false;
+    primaryBtn.textContent = "Start classification →";
   } else if (data.status === "completed") {
     progressSubtitle.textContent = "Research and classification complete.";
     pauseResumeBtn.classList.add("hidden");
+    endTaskBtn.classList.add("hidden");
     primaryBtn.disabled = false;
     primaryBtn.textContent = "Start another classification →";
   }
@@ -435,6 +496,83 @@ function escapeHtml(str) {
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 }
+
+singleForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const companyName = singleCompanyInput.value.trim();
+  singleError.classList.add("hidden");
+
+  if (!companyName) {
+    singleError.textContent = "Please enter a company name.";
+    singleError.classList.remove("hidden");
+    return;
+  }
+
+  singleBtn.disabled = true;
+  singleBtn.textContent = "Classifying…";
+
+  try {
+    const res = await fetch("/api/classify-single", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        company_name: companyName,
+        gemini_key: geminiKeyInput.value.trim() || null,
+        tavily_key: tavilyKeyInput.value.trim() || null,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (res.status === 429 && data.limit_provider) {
+        customKeysOpen = true;
+        keysPanel.classList.remove("hidden");
+        autoKeysBanner.classList.add("hidden");
+        toggleKeysBtn.textContent = "Hide keys";
+        if (data.limit_provider === "tavily") {
+          tavilyGroup.classList.add("highlight");
+        } else {
+          geminiGroup.classList.add("highlight");
+        }
+      }
+      throw new Error(data.detail || "Failed to classify company.");
+    }
+
+    singleResName.textContent = data.company_name;
+    singleResOrigin.textContent = data.origin;
+    singleResOrigin.className = "origin-badge " + (
+      data.origin === "Indian"
+        ? "origin-indian"
+        : data.origin === "Unverified"
+          ? "origin-unverified"
+          : "origin-foreign"
+    );
+    singleResEvent.textContent = data.event;
+    singleResCategory.textContent = data.category;
+    singleResType.textContent = data.company_type;
+    singleResCeo.textContent = data.ceo || "N/A";
+
+    if (data.sources && data.sources.length > 0) {
+      singleSourcesSummary.textContent = `Sources researched (${data.sources.length})`;
+      singleSourcesList.innerHTML = data.sources
+        .map(
+          (s) =>
+            `<li><a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.title || s.url)}</a></li>`
+        )
+        .join("");
+      singleSourcesBox.classList.remove("hidden");
+    } else {
+      singleSourcesBox.classList.add("hidden");
+    }
+
+    singleResult.classList.remove("hidden");
+  } catch (err) {
+    singleError.textContent = err.message;
+    singleError.classList.remove("hidden");
+  } finally {
+    singleBtn.disabled = false;
+    singleBtn.textContent = "Classify →";
+  }
+});
 
 // Reconnect to any in-progress or paused job on page reload
 if (currentJobId) {

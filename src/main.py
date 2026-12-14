@@ -25,7 +25,8 @@ OUTPUT_COLUMNS = [
     "Company Name",
     "Origin",
     "Event",
-    "Category"
+    "Category",
+    "Company Type",
 ]
 
 os.makedirs("data", exist_ok=True)
@@ -249,7 +250,8 @@ def process_companies():
                 "Company Name": company,
                 "Origin": classification["origin"],
                 "Event": ", ".join(classification["event"]) or "N/A",
-                "Category": ", ".join(classification["category"]) or "N/A"
+                "Category": ", ".join(classification["category"]) or "N/A",
+                "Company Type": ", ".join(classification.get("company_type", [])) or "N/A",
             }
 
             # Replace any older row for this company

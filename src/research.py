@@ -20,13 +20,14 @@ class ApiLimitError(RuntimeError):
 # --------------------------------------------------
 
 MAX_RESULTS = 6
-CONTENT_LIMIT = 1000
+CONTENT_LIMIT = 550
 FINAL_RESULTS = 8
 
 # Specific product and application terms are more useful
 # than generic descriptions such as "industrial solutions".
 
 PRODUCT_TERMS = [
+
     "pvc", "polyvinyl chloride", "cling film", "stretch film",
     "bopp", "bopet", "cpp", "flexible packaging",
     "lamination", "packaging film", "packaging foil",
@@ -34,9 +35,11 @@ PRODUCT_TERMS = [
     "blow molding", "pet preform", "hot runner",
     "extrusion", "extruder", "mould", "mold",
     "plasticizer", "stabilizer", "polymer resin",
-    "printing ink", "adhesive", "anilox roller",
+    "printing ink", "adhesive", "emulsion", "anilox roller",
     "slitting", "rewinding", "rotogravure",
-    "flexographic", "foil rolling"
+    "flexographic", "foil rolling",
+    "hdpe", "lldpe", "ldpe", "polyethylene", "polypropylene",
+    "blown film", "cast film"
 ]
 
 INDUSTRIAL_TERMS = [
@@ -116,11 +119,17 @@ def _relevance_score(
         if all(token in combined for token in tokens):
             score += 5
 
-    # Exact company name in title
+    # Exact company name in title or content
     normalized_name = _normalize(company_name)
 
-    if normalized_name and normalized_name in title:
-        score += 8
+    if normalized_name:
+        if normalized_name in title:
+            score += 12
+        elif normalized_name in content:
+            score += 8
+        elif len(tokens) > 1 and not all(t in title for t in tokens):
+            # Penalize partial-name hits (e.g. "Advait Industries" for "Advait Enterprises")
+            score -= 6
 
     # Product-specific evidence
     for term in PRODUCT_TERMS:
@@ -169,12 +178,9 @@ def _build_queries(company_name: str) -> tuple[str, str]:
     )
 
     targeted = (
-        f'"{company_name}" products applications '
-        "PVC resin PVC cling film PVC compounds "
-        "BOPP BOPET flexible packaging stretch films "
-        "injection moulding blow moulding PET preforms "
-        "extrusion machinery moulds dies tooling "
-        "printing lamination packaging adhesives"
+        f'"{company_name}" '
+        '(PVC OR polymer OR resin OR packaging OR film OR '
+        '"injection moulding" OR "blow moulding" OR extrusion OR adhesive OR masterbatch)'
     )
 
     return primary, targeted
@@ -247,11 +253,19 @@ def research_company(
     # First search: company identity
     raw_items = _search(client, primary_query)
 
-    # Determine whether the first search found
-    # meaningful product-specific information.
+    # Determine whether the first search found meaningful product-specific
+    # information specifically for the target company (exact phrase match).
+    norm_target = _normalize(company_name)
+    matching_items = [
+        item for item in raw_items
+        if norm_target in _normalize(
+            f"{item.get('title', '')} {item.get('content', '')}"
+        )
+    ]
+
     initial_text = " ".join(
         item.get("content", "")
-        for item in raw_items
+        for item in matching_items
     ).lower()
 
     specific_matches = sum(
@@ -259,7 +273,7 @@ def research_company(
         if term in initial_text
     )
 
-    # Second search only when initial research is generic.
+    # Second search when initial research lacks product evidence for the exact company.
     if specific_matches < 2:
         print("Product evidence insufficient. Running targeted search...")
 
@@ -322,13 +336,34 @@ def research_company(
 
     return results
 
+
+def research_ceo(company_name: str, api_key: str | None = None) -> list[dict]:
+    """Targeted Tavily search for a company's CEO or Managing Director (single-lookup only)."""
+    key = (api_key or os.getenv("TAVILY_API_KEY") or "").strip()
+    if not key:
+        raise ApiLimitError("tavily", "TAVILY_API_KEY is not configured.")
+
+    client = TavilyClient(api_key=key)
+    query = f'"{company_name}" ("CEO" OR "Chief Executive Officer" OR "Managing Director")'
+    raw_items = _search(client, query)[:3]
+
+    results: list[dict] = []
+    for item in raw_items:
+        entry = {
+            "title": _compact_text(item.get("title", ""), 120),
+            "url": (item.get("url") or "").strip(),
+            "content": _compact_text(item.get("content", ""), 500),
+        }
+        results.append({k: v for k, v in entry.items() if v})
+    return results
+
 # --------------------------------------------------
 # Testing
 # --------------------------------------------------
 
 if __name__ == "__main__":
 
-    company = "Stavian"
+    company = "Advait enterprises"
 
     found = research_company(company)
 
